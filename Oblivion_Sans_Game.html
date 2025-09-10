@@ -1,0 +1,348 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Oblivion Sans — Boss Fight (Single-file)</title>
+  <style>
+    :root{--bg:#0b0b0f;--ui:#111217;--accent:#e03b3b;--accent2:#3bd4e0;}
+    html,body{height:100%;margin:0;background:linear-gradient(180deg,#050506 0%,#0b0b0f 100%);color:#ddd;font-family:Inter,system-ui,Segoe UI,Roboto,Helvetica,Arial,sans-serif}
+    #gameWrap{display:flex;flex-direction:column;align-items:center;gap:8px;padding:14px}
+    canvas{background:radial-gradient(circle at 40% 20%, rgba(155,10,10,0.06), transparent 10%), rgba(0,0,0,0.45);border-radius:12px;box-shadow:0 6px 30px rgba(0,0,0,0.7)}
+    .hud{width:900px;display:flex;justify-content:space-between;align-items:center;color:#eee}
+    .bar{height:16px;background:#222;border-radius:10px;overflow:hidden;width:420px}
+    .bar > i{display:block;height:100%;background:linear-gradient(90deg,var(--accent),#ff7b7b);width:100%}
+    .sub{font-size:13px;color:#bbb}
+    .controls{font-size:13px;color:#ccc}
+    button{background:var(--ui);border:1px solid #222;color:#fff;padding:8px 12px;border-radius:8px;cursor:pointer}
+    a.small{color:#9cc6ff;text-decoration:none;font-size:13px}
+    .center{display:flex;gap:8px;align-items:center}
+  </style>
+</head>
+<body>
+  <div id="gameWrap">
+    <div class="hud">
+      <div>
+        <div style="font-weight:700">Oblivion Sans — Boss Fight Demo</div>
+        <div class="sub">Use arrow keys / WASD to move — X to attack — Z to dash</div>
+      </div>
+      <div class="center">
+        <div>
+          <div class="sub">Boss HP</div>
+          <div class="bar" id="bossBar"><i id="bossFill" style="width:100%"></i></div>
+        </div>
+        <div style="margin-left:12px">
+          <div class="sub">Player HP</div>
+          <div class="bar" id="playerBar"><i id="playerFill" style="width:100%"></i></div>
+        </div>
+      </div>
+    </div>
+
+    <canvas id="c" width="900" height="500"></canvas>
+
+    <div style="width:900px;display:flex;justify-content:space-between;align-items:center">
+      <div class="controls">Tips: You can stun the boss briefly by attacking while its eye is red. Survive phases to win.</div>
+      <div style="display:flex;gap:8px;align-items:center">
+        <label class="sub">Music: </label>
+        <input id="musicFile" type="file" accept="audio/*" />
+        <button id="startBtn">Start Fight</button>
+        <a class="small" href="#" id="downloadBtn">Download HTML</a>
+      </div>
+    </div>
+  </div>
+
+  <script>
+  // Single-file HTML5 Canvas boss fight: "Oblivion Sans"
+  // Controls: Arrow keys / WASD = move, X = attack, Z = dash
+  // This is a lightweight prototype: replace graphics/audio with your own assets.
+
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+
+  // Game state
+  let running = false;
+  let last = performance.now();
+  let keys = {};
+
+  // Player
+  const player = {
+    x: W/2, y: H - 120, w: 28, h: 36, speed: 240,
+    hp: 100, maxHp: 100, invuln:0, dashCooldown:0
+  };
+
+  // Boss (Oblivion Sans) - phases
+  const boss = {
+    x: W/2, y: 140, w: 160, h: 220,
+    hp: 1000, maxHp: 1000, phase:1, timer:0, angry:false, stunned:0
+  };
+
+  // Particles and attack arrays
+  let bullets = [], particles = [];
+
+  // Utility
+  function clamp(v,a,b){return Math.max(a,Math.min(b,v));}
+  function rand(min,max){return Math.random()*(max-min)+min}
+
+  // Input
+  window.addEventListener('keydown', e=>{keys[e.key.toLowerCase()]=true;});
+  window.addEventListener('keyup', e=>{keys[e.key.toLowerCase()]=false;});
+
+  // Start button
+  document.getElementById('startBtn').addEventListener('click', ()=>{ if(!running){ reset(); running=true; last=performance.now(); loop(); } });
+
+  function reset(){
+    player.x = W/2; player.y = H-120; player.hp = player.maxHp; player.invuln=0; player.dashCooldown=0;
+    boss.hp = boss.maxHp; boss.phase=1; boss.timer=0; boss.angry=false; boss.stunned=0;
+    bullets=[]; particles=[]; running=false; // will be set true by start
+    updateHUD();
+  }
+
+  // HUD update
+  function updateHUD(){
+    document.getElementById('bossFill').style.width = (boss.hp/boss.maxHp*100)+'%';
+    document.getElementById('playerFill').style.width = (player.hp/player.maxHp*100)+'%';
+  }
+
+  // Simple collision
+  function intersects(a,b){ return !(a.x+a.w < b.x || a.x > b.x+b.w || a.y+a.h < b.y || a.y > b.y+b.h); }
+
+  // Player attack
+  function playerAttack(){
+    // short-range slash that can stun boss if hits its eye region when eye is red
+    const atk = {x:player.x-10, y:player.y-20, w:player.w+20, h:player.h, life:10};
+    bullets.push({type:'slash',box:atk,owner:'player'});
+  }
+
+  // Boss attacks per phase
+  function bossBehavior(dt){
+    boss.timer += dt;
+    // Phase thresholds
+    if(boss.hp < boss.maxHp*0.6 && boss.phase < 2){ boss.phase = 2; boss.timer = 0; }
+    if(boss.hp < boss.maxHp*0.25 && boss.phase < 3){ boss.phase = 3; boss.timer = 0; }
+
+    if(boss.stunned > 0){ boss.stunned -= dt; return; }
+
+    if(boss.phase === 1){
+      // slow bone projectiles
+      if(boss.timer > 1.0){ boss.timer = 0; fireBones(6, 140, 260); }
+    } else if(boss.phase === 2){
+      if(boss.timer > 0.9){ boss.timer = 0; fireBones(10, 120, 340); }
+      if(Math.random() < 0.01) bigGlitchBurst();
+    } else {
+      // phase 3: relentless, homing shards + wipe attacks
+      if(boss.timer > 0.6){ boss.timer = 0; fireHoming(6); }
+      if(Math.random() < 0.02) wipeAttack();
+    }
+  }
+
+  function fireBones(count, speedMin, speedMax){
+    for(let i=0;i<count;i++){
+      const angle = Math.PI/6 + (Math.PI/1.2)*(i/(count-1));
+      const speed = rand(speedMin, speedMax);
+      bullets.push({type:'bone',x:boss.x + (rand(-40,40)), y:boss.y+40, vx:Math.cos(angle)*speed, vy:Math.sin(angle)*speed, owner:'boss', life:8});
+    }
+  }
+
+  function bigGlitchBurst(){
+    for(let i=0;i<24;i++){
+      const a = rand(0,Math.PI*2);
+      bullets.push({type:'glitch',x:boss.x + rand(-80,80), y:boss.y+rand(-40,40), vx:Math.cos(a)*rand(160,420), vy:Math.sin(a)*rand(160,420), owner:'boss', life:6});
+    }
+  }
+
+  function fireHoming(n){
+    for(let i=0;i<n;i++){
+      bullets.push({type:'homing',x:boss.x+rand(-40,40), y:boss.y+60, speed:220 + i*20, owner:'boss', life:12});
+    }
+  }
+
+  function wipeAttack(){
+    bullets.push({type:'wipe',x:-100,y:boss.y+100, vx:420, vy:0, owner:'boss', life:6});
+    bullets.push({type:'wipe',x:W+100,y:boss.y+100, vx:-420, vy:0, owner:'boss', life:6});
+  }
+
+  // Update bullets
+  function updateBullets(dt){
+    for(let i=bullets.length-1;i>=0;i--){
+      const b = bullets[i];
+      b.life -= dt;
+      if(b.type === 'bone' || b.type === 'glitch'){
+        b.x += b.vx*dt; b.y += b.vy*dt; b.vy += 40*dt; // gravity
+      } else if(b.type === 'homing'){
+        const dx = (player.x - b.x); const dy = (player.y - b.y);
+        const dist = Math.hypot(dx,dy)||1;
+        b.x += (dx/dist) * b.speed * dt; b.y += (dy/dist) * b.speed * dt;
+      } else if(b.type === 'wipe'){
+        b.x += b.vx*dt; b.y += b.vy*dt;
+      } else if(b.type === 'slash'){
+        b.box.life -= dt*60;
+      }
+
+      // collisions
+      if(b.owner === 'boss' && b.life > 0){
+        const box = {x:b.x-6,y:b.y-6,w:12,h:12};
+        if(intersects(box, {x:player.x,y:player.y,w:player.w,h:player.h}) && player.invuln <= 0){
+          player.hp -= (b.type==='glitch')?12:8; player.invuln = 0.9; spawnParticle(player.x+player.w/2, player.y+player.h/2, 'hit');
+        }
+      }
+
+      if(b.owner === 'player'){
+        if(b.box && intersects(b.box, {x:boss.x-boss.w/2, y:boss.y-boss.h/2, w:boss.w, h:boss.h})){
+          // damage boss
+          boss.hp -= 18; spawnParticle(b.box.x+b.box.w/2, b.box.y+b.box.h/2, 'blood');
+          // check eye stun zone (top center of boss)
+          const eyeBox = {x:boss.x-30, y:boss.y-80, w:60, h:40};
+          if(intersects(b.box, eyeBox)){
+            boss.stunned = 1.2; spawnParticle(boss.x, boss.y-60, 'stun');
+          }
+          b.life = -1;
+        }
+      }
+
+      if(b.life <= 0) bullets.splice(i,1);
+    }
+  }
+
+  function spawnParticle(x,y,type){
+    for(let i=0;i<10;i++) particles.push({x,y,vx:rand(-160,160),vy:rand(-260,60),life:rand(0.4,1.2),type});
+  }
+
+  function updateParticles(dt){
+    for(let i=particles.length-1;i>=0;i--){
+      const p = particles[i]; p.life -= dt; p.x += p.vx*dt; p.y += p.vy*dt; p.vy += 420*dt;
+      if(p.life<=0) particles.splice(i,1);
+    }
+  }
+
+  // Game loop
+  function loop(now=performance.now()){
+    const dt = Math.min(0.05,(now-last)/1000);
+    last = now;
+
+    // Update
+    if(running){
+      update(dt);
+      render();
+      updateHUD();
+    }
+
+    if(running) requestAnimationFrame(loop);
+  }
+
+  function update(dt){
+    // Player input
+    let mvx=0,mvy=0;
+    if(keys['arrowleft']||keys['a']) mvx -= 1;
+    if(keys['arrowright']||keys['d']) mvx += 1;
+    if(keys['arrowup']||keys['w']) mvy -= 1;
+    if(keys['arrowdown']||keys['s']) mvy += 1;
+    const norm = Math.hypot(mvx,mvy)||1;
+    player.x += (mvx/norm)*player.speed*dt; player.y += (mvy/norm)*player.speed*dt;
+    player.x = clamp(player.x, 20, W-20-player.w); player.y = clamp(player.y, 60, H-40-player.h);
+
+    // Attack
+    if(keys['x'] && player.dashCooldown <= 0){ playerAttack(); player.dashCooldown = 0.2; }
+    player.dashCooldown = Math.max(0, player.dashCooldown - dt);
+
+    // Dash
+    if(keys['z'] && player.invuln <= 0){ player.invuln = 0.25; player.x += (keys['arrowright']||keys['d'] ? 120 : (keys['arrowleft']||keys['a'] ? -120 : 0)); }
+
+    if(player.invuln > 0) player.invuln -= dt;
+
+    // Boss AI
+    bossBehavior(dt);
+
+    // Update bullets & particles
+    updateBullets(dt); updateParticles(dt);
+
+    // Boss rage: visual and slight damage over time if angry
+    if(boss.hp < boss.maxHp*0.5) boss.angry = true;
+    if(boss.angry){ boss.hp -= 0.5*dt; }
+
+    // End game checks
+    if(player.hp <= 0){ running=false; alert('You were erased by Oblivion Sans... Refresh to try again.'); }
+    if(boss.hp <= 0){ running=false; alert('You defeated Oblivion Sans! The void recoils.'); }
+  }
+
+  // Render
+  function render(){
+    ctx.clearRect(0,0,W,H);
+
+    // background grid + vignette
+    ctx.save();
+    const g = ctx.createLinearGradient(0,0,0,H);
+    g.addColorStop(0,'#0b0b0f'); g.addColorStop(1,'#030304');
+    ctx.fillStyle = g; ctx.fillRect(0,0,W,H);
+    ctx.restore();
+
+    // boss area glow
+    const rgrad = ctx.createRadialGradient(boss.x, boss.y-30, 20, boss.x, boss.y-30, 400);
+    rgrad.addColorStop(0, boss.stunned>0 ? 'rgba(180,240,255,0.12)' : 'rgba(227,59,59,0.08)');
+    rgrad.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = rgrad; ctx.fillRect(0,0,W,H);
+
+    // Boss (simple stylized skeleton torso/head)
+    ctx.save();
+    ctx.translate(boss.x, boss.y);
+    // body
+    ctx.fillStyle = '#0f0f10'; ctx.beginPath(); ctx.ellipse(0,20, boss.w/2, boss.h/2, 0, 0, Math.PI*2); ctx.fill();
+    // skull
+    ctx.fillStyle = boss.stunned>0 ? '#ffffff' : '#e9e9ea'; ctx.beginPath(); ctx.ellipse(0, -40, 54, 44, 0, 0, Math.PI*2); ctx.fill();
+    // eye sockets
+    ctx.fillStyle = boss.stunned>0 ? '#7fffd4' : '#111'; ctx.beginPath(); ctx.ellipse(-26,-44,12,14,0,0,Math.PI*2); ctx.fill();
+    // right eye: dangerous when red
+    const eyeRed = boss.angry ? (Math.sin(performance.now()/80)>0 ? '#ff4444' : '#ffcccc') : '#111';
+    ctx.fillStyle = boss.stunned>0 ? '#7fffd4' : eyeRed; ctx.beginPath(); ctx.ellipse(26,-44,18,20,0,0,Math.PI*2); ctx.fill();
+    // grin lines
+    ctx.strokeStyle = '#0b0b0f'; ctx.lineWidth=2; for(let i=-30;i<=30;i+=12){ ctx.beginPath(); ctx.moveTo(i, -20); ctx.lineTo(i, -8); ctx.stroke(); }
+    ctx.restore();
+
+    // Player
+    ctx.save(); ctx.translate(player.x, player.y);
+    ctx.fillStyle = '#7fd7ff'; if(player.invuln>0) ctx.fillStyle = '#ffd27f'; ctx.fillRect(0,0,player.w,player.h);
+    ctx.restore();
+
+    // bullets
+    bullets.forEach(b=>{
+      if(b.type==='bone'){ ctx.fillStyle='#dfe6ff'; ctx.beginPath(); ctx.ellipse(b.x,b.y,6,6,0,0,Math.PI*2); ctx.fill(); }
+      else if(b.type==='glitch'){ ctx.fillStyle='#ff7b7b'; ctx.fillRect(b.x-3,b.y-3,6,6); }
+      else if(b.type==='homing'){ ctx.fillStyle='#ffd27f'; ctx.beginPath(); ctx.ellipse(b.x,b.y,7,7,0,0,Math.PI*2); ctx.fill(); }
+      else if(b.type==='wipe'){ ctx.fillStyle='rgba(180,10,10,0.9)'; ctx.fillRect(b.x,b.y-20,30,40); }
+      else if(b.type==='slash'){ ctx.fillStyle='rgba(255,255,255,0.06)'; const bb=b.box; ctx.fillRect(bb.x,bb.y,bb.w,bb.h); }
+    });
+
+    // particles
+    particles.forEach(p=>{
+      if(p.type==='hit') ctx.fillStyle='#ffb3b3'; else if(p.type==='stun') ctx.fillStyle='#a7fff0'; else ctx.fillStyle='#ff6b6b';
+      ctx.fillRect(p.x-2,p.y-2,4,4);
+    });
+
+    // overlay text
+    ctx.fillStyle='#ccc'; ctx.font='14px monospace'; ctx.fillText('Phase: '+boss.phase, 12, H-12);
+  }
+
+  // Download HTML button (creates a blob of current document)
+  document.getElementById('downloadBtn').addEventListener('click', (e)=>{
+    e.preventDefault();
+    const text = document.documentElement.outerHTML;
+    const blob = new Blob([text], {type:'text/html'});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a'); a.href = url; a.download = 'Oblivion_Sans_Game.html'; a.click(); URL.revokeObjectURL(url);
+  });
+
+  // Simple audio hookup: user can load an audio file to play as background music
+  const musicInput = document.getElementById('musicFile');
+  let audio = new Audio();
+  musicInput.addEventListener('change', (ev)=>{
+    const file = ev.target.files[0]; if(!file) return;
+    const url = URL.createObjectURL(file); audio.src = url; audio.loop = true; audio.volume = 0.6; audio.play();
+  });
+
+  // Auto-run preview (but user must press Start Fight)
+  // render initial state
+  render();
+  updateHUD();
+  </script>
+</body>
+</html>
